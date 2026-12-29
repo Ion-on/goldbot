@@ -152,8 +152,8 @@ function findSignals(c,buildNormal,buildPlan){
     const k=c[i];
     for(const p of buildNormal(c.slice(0,i))){
       const d=p.side==='Buy'?1:-1;
-      if(k.low<=p.hi&&k.high>=p.lo&&(k.close-k.open)*d>0&&k.close>=p.lo&&k.close<=p.hi&&(p.tp1-k.close)*d>0)
-        out.push({i,plan:'ปกติ',side:p.side,entry:k.close,sl:p.sl,tp:p.tp1});
+      if(k.low<=p.hi&&k.high>=p.lo&&(k.close-k.open)*d>0&&k.close>=p.lo&&k.close<=p.hi)
+        out.push({i,plan:'ปกติ',side:p.side,entry:k.close,sl:p.sl,tp:k.close+.75*(k.close-p.sl)});
     }
   }
   for(let i=40;i<c.length;i++){
@@ -161,14 +161,14 @@ function findSignals(c,buildNormal,buildPlan){
     if(brk){
       if(k.close>brk.sl){brk=null;continue}
       if(i>=55&&k.high>=brk.lo&&k.close<brk.lo&&k.close<k.open&&k.close>=brk.lo-.3*brk.atr)
-        out.push({i,plan:'หลุด A',side:'Sell',entry:k.close,sl:brk.sl,tp:brk.tp1});
-      if(i>=55&&!brk.b&&k.close<brk.tp1){brk.b=true;
-        if(k.close>brk.tp2)out.push({i,plan:'หลุด B',side:'Sell',entry:k.close,sl:brk.tp1+brk.atr,tp:brk.tp2})}
-      if(k.low<=brk.tp2)brk=null;
+        out.push({i,plan:'หลุด A',side:'Sell',entry:k.close,sl:brk.sl,tp:k.close-.75*(brk.sl-k.close)});
+      if(i>=55&&!brk.doneB&&k.close<brk.bt){brk.doneB=true;
+        const sl=brk.bt+brk.atr;out.push({i,plan:'หลุด B',side:'Sell',entry:k.close,sl,tp:k.close-.75*(sl-k.close)})}
+      if(k.low<=brk.end)brk=null;
       continue;
     }
     const sup=Math.min(...c.slice(i-40,i).map(b=>b.low));
-    if(k.close<sup){const a=atrAt(i);brk={atr:a,lo:sup-.4*a,sl:sup+a,tp1:sup-2.3*a,tp2:sup-5*a}}
+    if(k.close<sup){const a=atrAt(i);brk={atr:a,lo:sup-.4*a,sl:sup+a,bt:sup-2.3*a,end:sup-5*a}}
   }
   return out.sort((a,b)=>a.i-b.i);
 }
@@ -452,10 +452,10 @@ function fibLines(g,right){
 function buildPlan(h1){
   const c=h1.filter(b=>!b.live);if(c.length<55)return null;
   const atrAt=i=>c.slice(i-13,i+1).reduce((t,b)=>t+b.high-b.low,0)/14;
-  const make=(sup,atr,broken)=>({sup,atr,broken,lo:sup-.4*atr,hi:sup+.2*atr,entry:sup-.1*atr,sl:sup+atr,tp1:sup-2.3*atr,tp2:sup-5*atr});
+  const make=(sup,atr,broken)=>({sup,atr,broken,lo:sup-.4*atr,hi:sup+.2*atr,entry:sup-.1*atr,sl:sup+atr,tp1:sup-.925*atr,tp2:sup-1.75*atr,bt:sup-2.3*atr,end:sup-5*atr});
   let active=null;
   for(let i=40;i<c.length;i++){
-    if(active){if(c[i].close>active.sl||c[i].low<=active.tp2)active=null;continue}
+    if(active){if(c[i].close>active.sl||c[i].low<=active.end)active=null;continue}
     const sup=Math.min(...c.slice(i-40,i).map(b=>b.low));
     if(c[i].close<sup)active=make(sup,atrAt(i),c[i].time);
   }
@@ -476,10 +476,11 @@ function buildNormal(h1){
   const a=ema(c,20).at(-1),b=ema(c,50).at(-1),close=c.at(-1).close;
   const atr=c.slice(-14).reduce((t,x)=>t+x.high-x.low,0)/14;
   const trend=close<a&&a<b?-1:close>a&&a>b?1:0;
-  const win=c.slice(-40),res=Math.max(...win.map(x=>x.high)),sup=Math.min(...win.map(x=>x.low)),mid=(res+sup)/2;
-  const make=(side,entry,sl,tp1,tp2)=>({side,entry,sl,tp1,tp2,lo:entry-.25*atr,hi:entry+.25*atr,
+  const win=c.slice(-40),res=Math.max(...win.map(x=>x.high)),sup=Math.min(...win.map(x=>x.low));
+  // TP คิดเป็นเท่าของระยะ SL: TP1 = 0.75R, TP2 = 1.5R
+  const make=(side,entry,sl)=>({side,entry,sl,tp1:entry+.75*(entry-sl),tp2:entry+1.5*(entry-sl),lo:entry-.25*atr,hi:entry+.25*atr,
     against:trend===(side==='Buy'?-1:1)});
-  return [make('Sell',res-.25*atr,res+.75*atr,mid,sup+.25*atr),make('Buy',sup+.25*atr,sup-.75*atr,mid,res-.25*atr)];
+  return [make('Sell',res-.25*atr,res+.75*atr),make('Buy',sup+.25*atr,sup-.75*atr)];
 }
 function normalStatus(p,price,m15,f){
   const d=p.side==='Buy'?1:-1;
@@ -493,7 +494,7 @@ function showNormal(price,m15,f){
   const box=$('normalBox');
   if(!normal.length){box.textContent='ข้อมูลยังไม่พอ';return}
   box.replaceChildren(...normal.flatMap((p,i)=>{
-    const [text,cls]=normalStatus(p,price,m15,f),r=Math.abs(p.entry-p.sl),rr=v=>(Math.abs(v-p.entry)/r).toFixed(1);
+    const [text,cls]=normalStatus(p,price,m15,f),r=Math.abs(p.entry-p.sl),rr=v=>(Math.abs(v-p.entry)/r).toFixed(2);
     return [Object.assign(document.createElement('b'),{textContent:(i?'\n\n':'')+text,className:cls}),
       `\nโซน ${p.side.toUpperCase()}${p.against?' (สวนแนวโน้ม)':''}: ${fmt(p.lo)} – ${fmt(p.hi)}\nSL ${fmt(p.sl)}\nTP1 ${fmt(p.tp1)} (R/R ${rr(p.tp1)})\nTP2 ${fmt(p.tp2)} (R/R ${rr(p.tp2)})`];
   }));
@@ -512,12 +513,9 @@ function normalLines(g,h){
       const label=`${name} ${fmt(v)}`,color=`rgb(${rgb})`;g.fillStyle=color;
       if(y<0){g.fillText('↑ '+label,340,14+14*above++);continue}
       if(y>ph){g.fillText('↓ '+label,340,ph-6-14*below++);continue}
-      // TP1 ของสองฝั่งอยู่กลางกรอบเส้นเดียวกัน จึงเขียนป้ายครั้งเดียว
-      const tp=name.endsWith('TP1'),text=tp?`TP1 กลางกรอบ ${fmt(v)}`:label;
       g.strokeStyle=color;g.lineWidth=1.2;g.setLineDash(dash);
       if(dash.length){g.beginPath();g.moveTo(0,y);g.lineTo(right,y);g.stroke()}
-      if(tp&&!buy)continue;
-      g.fillStyle='rgba(10,12,18,.88)';g.fillRect(186,y-17,g.measureText(text).width+8,15);g.fillStyle=color;g.fillText(text,190,y-5);
+      g.fillStyle='rgba(10,12,18,.88)';g.fillRect(186,y-17,g.measureText(label).width+8,15);g.fillStyle=color;g.fillText(label,190,y-5);
     }
   }
   g.restore();
@@ -545,11 +543,10 @@ async function loadAll(){
   if(s===sym&&id===allSeq)$('allTf').replaceChildren(...rows);
 }
 // ---------- บันทึกจุดเข้า ----------
-let sigLog=[];try{sigLog=JSON.parse(localStorage.getItem('goldbot-signals-v2'))||
-  (JSON.parse(localStorage.getItem('goldbot-signals'))||[]).filter(x=>x.plan!=='ปกติ')}catch(e){}
+let sigLog=[];try{sigLog=JSON.parse(localStorage.getItem('goldbot-signals-v3'))||[]}catch(e){}
 function saveLog(){
   sigLog.sort((a,b)=>a.t-b.t);if(sigLog.length>5000)sigLog=sigLog.slice(-5000);
-  try{localStorage.setItem('goldbot-signals-v2',JSON.stringify(sigLog))}catch(e){toast('บันทึกสถิติไม่ได้: พื้นที่เบราว์เซอร์เต็ม')}
+  try{localStorage.setItem('goldbot-signals-v3',JSON.stringify(sigLog))}catch(e){toast('บันทึกสถิติไม่ได้: พื้นที่เบราว์เซอร์เต็ม')}
 }
 function signalMarks(d){
   const have=new Set(d.map(b=>b.time)),out=[];
@@ -607,11 +604,11 @@ async function loadPlan(){
     $('normalHead').textContent=`แผนปกติ · ${f}`;$('planHead').textContent=`แผนหลุดแนวรับ · ${f}`;
     const box=$('planBox');
     if(!plan){box.textContent='ข้อมูลยังไม่พอ';return}
-    const p=plan,[text,cls]=planStatus(p,t.mid,d,f),r=p.sl-p.entry,b=p.tp1-.15*p.atr,bsl=p.tp1+p.atr;
+    const p=plan,[text,cls]=planStatus(p,t.mid,d,f),r=p.sl-p.entry,b=p.bt-.15*p.atr,bsl=p.bt+p.atr,btp=b-.75*(bsl-b);
     const head=Object.assign(document.createElement('b'),{textContent:text,className:cls});
     box.replaceChildren(head,`\nแนวรับ ${fmt(p.sup)}`+(p.broken?` (หลุด ${new Date((p.broken-offset)*1000).toLocaleString('th-TH',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})})`:'')+
-      `\n\nA · รอเด้ง Sell ${fmt(p.lo)} – ${fmt(p.hi)}\nSL ${fmt(p.sl)}\nTP1 ${fmt(p.tp1)} (R/R ${((p.entry-p.tp1)/r).toFixed(1)})\nTP2 ${fmt(p.tp2)} (R/R ${((p.entry-p.tp2)/r).toFixed(1)})`+
-      `\n\nB · ${f} ปิดใต้ ${fmt(p.tp1)}\nเข้าราว ${fmt(b)} · SL ${fmt(bsl)} · TP ${fmt(p.tp2)} (R/R ${((b-p.tp2)/(bsl-b)).toFixed(1)})`+
+      `\n\nA · รอเด้ง Sell ${fmt(p.lo)} – ${fmt(p.hi)}\nSL ${fmt(p.sl)}\nTP1 ${fmt(p.tp1)} (R/R ${((p.entry-p.tp1)/r).toFixed(2)})\nTP2 ${fmt(p.tp2)} (R/R ${((p.entry-p.tp2)/r).toFixed(1)})`+
+      `\n\nB · ${f} ปิดใต้ ${fmt(p.bt)}\nเข้าราว ${fmt(b)} · SL ${fmt(bsl)} · TP ${fmt(btp)} (R/R 0.75)`+
       `\n\nยกเลิกเมื่อ ${f} ปิดเหนือ ${fmt(p.sl)}`);
   }catch(e){plan=null;normal=[];$('normalBox').textContent='โหลดข้อมูลแผนไม่ได้';$('planBox').textContent='โหลดข้อมูลแผนไม่ได้'}
 }
@@ -622,7 +619,7 @@ function planLines(g,h){
   const y1=candles.priceToCoordinate(p.hi),y2=candles.priceToCoordinate(p.lo);
   if(y1!=null&&y2!=null){g.fillStyle='rgba(255,83,115,.18)';g.fillRect(0,y1,right,y2-y1)}
   let above=0,below=0;
-  for(const [name,v,color] of [['SL',p.sl,'#ff5373'],[p.broken?'Sell A':'Sell A (รอหลุด)',p.entry,'#ff9db0'],['TP1 / B',p.tp1,'#22d3a5'],['TP2',p.tp2,'#22d3a5']]){
+  for(const [name,v,color] of [['SL',p.sl,'#ff5373'],[p.broken?'Sell A':'Sell A (รอหลุด)',p.entry,'#ff9db0'],['TP1',p.tp1,'#22d3a5'],['B (จุดเข้า)',p.bt,'#c9a0ff'],['TP2',p.tp2,'#22d3a5']]){
     let y=candles.priceToCoordinate(v);if(y==null)continue;
     const label=`${name} ${fmt(v)}`;g.fillStyle=color;
     // เส้นที่อยู่นอกจอจะแสดงเป็นป้ายติดขอบ
